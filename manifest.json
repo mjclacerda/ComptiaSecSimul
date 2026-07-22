@@ -1,0 +1,17 @@
+{
+  "name": "Simulado Security+",
+  "short_name": "Sec+ Drill",
+  "description": "Simulado de estudo para a certificação CompTIA Security+ (SY0-701)",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0E1420",
+  "theme_color": "#0E1420",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "192x192 512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
