@@ -220,7 +220,7 @@ const DOMAIN_SHORT = {
   "5.0 Security Program Management": "5.0 Gestão de Programa"
 };
 
-let state = { screen: 'home', examId: null, qIndex: 0, log: [], qStart: 0, selection: null, submitted: false, stats: {}, domainStats: {} };
+let state = { screen: 'home', examId: null, qIndex: 0, log: [], qStart: 0, selection: null, submitted: false, stats: {}, domainStats: {}, inProgress: {} };
 // state.stats[examId] = { correct: N, total: N }  -- cumulativo, cresce a cada questão respondida em qualquer tentativa
 // state.domainStats[domain] = { correct: N, total: N } -- idem, por domínio do Security+
 
@@ -282,11 +282,13 @@ function examStats(examId){
   return { correct: s.correct, total: s.total, pct: Math.round((s.correct/s.total)*100) };
 }
 async function resetProgress(){
-  if(!confirm('Isso vai apagar todo o seu progresso (percentual geral, por prova e por domínio). Tem certeza?')) return;
+  if(!confirm('Isso vai apagar todo o seu progresso (percentual geral, por prova, por domínio e questões em andamento). Tem certeza?')) return;
   state.stats = {};
   state.domainStats = {};
+  state.inProgress = {};
   try{ await store.set('stats', JSON.stringify({})); }catch(e){}
   try{ await store.set('domainStats', JSON.stringify({})); }catch(e){}
+  for(const e of EXAMS){ await clearProgress(e.id); }
   renderHome();
 }
 
@@ -406,13 +408,18 @@ function renderHome(){
   const g = globalStats();
   const cards = EXAMS.map(e=>{
     const st = examStats(e.id);
+    const inProg = state.inProgress[e.id];
     const statLine = st
       ? `<div class="best">${st.pct}% de acerto <span style="color:var(--muted)">(${st.correct}/${st.total})</span></div>`
       : `<div class="best" style="color:var(--muted)">ainda não treinada</div>`;
+    const progressLine = inProg
+      ? `<div class="best" style="color:var(--amber)">▸ continuar (Q${inProg+1}/${e.questions.length})</div>`
+      : '';
     return `<div class="card" onclick="startExam(${e.id})">
       <div class="num">${String(e.id).padStart(2,'0')}</div>
       <div class="lbl">Prova ${e.id} · 90 questões</div>
       ${statLine}
+      ${progressLine}
     </div>`;
   }).join('');
 
@@ -436,13 +443,46 @@ function renderHome(){
 // ---------- render: QUIZ ----------
 function currentExam(){ return EXAMS.find(e=>e.id===state.examId); }
 function currentQuestion(){ return currentExam().questions[state.qIndex]; }
+function findQuestion(examId, num){
+  const exam = EXAMS.find(e=>e.id===examId);
+  return exam ? exam.questions.find(q=>q.num===num) : null;
+}
 
-function startExam(id){
+// ---------- progresso salvo por prova (retomar de onde parou) ----------
+async function saveProgress(examId, qIndex, log){
+  const slim = log.map(l=>({ num:l.num, domain:l.domain, correct:l.correct, mismatch:l.mismatch, time:l.time, selection:l.selection }));
+  try{ await store.set('progress:'+examId, JSON.stringify({ qIndex, log: slim })); }catch(e){}
+}
+async function loadProgress(examId){
+  try{
+    const r = await store.get('progress:'+examId);
+    if(r && r.value) return JSON.parse(r.value);
+  }catch(e){}
+  return null;
+}
+async function clearProgress(examId){
+  try{ await store.set('progress:'+examId, ''); }catch(e){}
+}
+
+async function startExam(id){
   state.examId = id;
-  state.qIndex = 0;
   state.log = [];
   state.screen = 'quiz';
-  goToQuestion(0);
+
+  const saved = await loadProgress(id);
+  const totalQ = EXAMS.find(e=>e.id===id).questions.length;
+
+  if(saved && saved.log && saved.log.length > 0 && saved.log.length < totalQ){
+    // rehidrata o log reencontrando a questão completa pelo número
+    state.log = saved.log.map(l=>({ ...l, q: findQuestion(id, l.num) }));
+    goToQuestion(saved.log.length); // continua na próxima questão não respondida
+  } else if(saved && saved.log && saved.log.length >= totalQ){
+    // todas as questões já tinham sido respondidas mas o resumo não chegou a ser visto
+    state.log = saved.log.map(l=>({ ...l, q: findQuestion(id, l.num) }));
+    finishExam();
+  } else {
+    goToQuestion(0);
+  }
 }
 
 function goToQuestion(idx){
@@ -498,6 +538,7 @@ function submitAnswer(){
   state.lastResult = result;
   state.log.push({ num:q.num, domain:q.domain, correct:result.correct, mismatch:result.mismatch, time:elapsed, selection:state.selection, q });
   recordAnswer(state.examId, result.correct, q.domain);
+  saveProgress(state.examId, state.qIndex, state.log);
   renderQuiz();
 }
 
@@ -603,12 +644,20 @@ function renderQuiz(){
 }
 
 function backHome(){
+  const exam = currentExam();
+  if(exam && state.log.length>0 && state.log.length < exam.questions.length){
+    state.inProgress[state.examId] = state.log.length;
+  } else if(exam){
+    delete state.inProgress[state.examId];
+  }
   state.screen='home';
   renderHome();
 }
 
 // ---------- render: SUMMARY ----------
 function finishExam(){
+  clearProgress(state.examId);
+  delete state.inProgress[state.examId];
   const total = state.log.length;
   const correct = state.log.filter(l=>l.correct).length;
   const pct = total? Math.round((correct/total)*100) : 0;
@@ -689,8 +738,18 @@ if('serviceWorker' in navigator){
 }
 
 // ---------- init ----------
+async function loadInProgressFlags(){
+  for(const e of EXAMS){
+    const saved = await loadProgress(e.id);
+    if(saved && saved.log && saved.log.length>0 && saved.log.length < e.questions.length){
+      state.inProgress[e.id] = saved.log.length;
+    }
+  }
+}
+
 (async function(){
   await loadStats();
+  await loadInProgressFlags();
   renderHome();
 })();
 </script>
